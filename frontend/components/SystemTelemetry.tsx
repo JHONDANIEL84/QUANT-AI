@@ -113,7 +113,7 @@ export function SystemTelemetry() {
                 </span>
               </div>
               <p className="text-xs text-gray-400 mt-0.5">
-                Host: <span className="font-mono text-gray-300">http://localhost:8000</span> • API:{" "}
+                Host: <span className="font-mono text-gray-300">{process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"}</span> • API:{" "}
                 <span className="font-mono text-quant-cyan">/api/v1</span> • Moneda:{" "}
                 <span className="font-mono text-quant-amber">COP</span> • Zona:{" "}
                 <span className="font-mono text-white">America/Bogota</span>
