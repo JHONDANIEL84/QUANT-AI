@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   createChart,
   IChartApi,
@@ -47,15 +47,58 @@ const SYMBOLS = [
 
 const TIMEFRAMES = ["1m", "5m", "15m", "1h", "4h", "1d", "1w"];
 
+function isUsEquityMarketOpen(): boolean {
+  try {
+    const now = new Date();
+    const nyParts = new Intl.DateTimeFormat("en-US", {
+      timeZone: "America/New_York",
+      weekday: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).formatToParts(now);
+
+    const weekday = nyParts.find((p) => p.type === "weekday")?.value ?? "";
+    const hour = Number(nyParts.find((p) => p.type === "hour")?.value ?? "0");
+    const minute = Number(nyParts.find((p) => p.type === "minute")?.value ?? "0");
+
+    if (weekday === "Sat" || weekday === "Sun") return false;
+    const totalMinutes = hour * 60 + minute;
+    return totalMinutes >= 9 * 60 + 30 && totalMinutes <= 16 * 60;
+  } catch {
+    return false;
+  }
+}
+
+function formatBogotaTime(isoOrUnix: string | number): string {
+  const dt = typeof isoOrUnix === "number" ? new Date(isoOrUnix * 1000) : new Date(isoOrUnix);
+  if (Number.isNaN(dt.getTime())) return "N/D";
+  return dt.toLocaleString("es-CO", {
+    timeZone: "America/Bogota",
+    month: "short",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
 export function TradingChart() {
   const chartContainerRef = useRef<HTMLDivElement>(null);
   const oscillatorContainerRef = useRef<HTMLDivElement>(null);
+  const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
+  const lastBarTimeRef = useRef<number>(0);
 
   const [symbol, setSymbol] = useState<string>("BTCUSDT");
   const [interval, setInterval] = useState<string>("1d");
   const [data, setData] = useState<ChartDataResponse | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [livePrice, setLivePrice] = useState<number | null>(null);
+  const [liveUpdatedAt, setLiveUpdatedAt] = useState<string>("");
+  const [wsConnected, setWsConnected] = useState<boolean>(false);
 
   // Indicator Toggle States
   const [showEMA20, setShowEMA20] = useState<boolean>(true);
@@ -67,21 +110,120 @@ export function TradingChart() {
   const [activeOscillator, setActiveOscillator] = useState<"rsi" | "macd" | "none">("rsi");
 
   // Load chart data from API
-  const loadData = async (sym: string, intv: string) => {
-    setIsLoading(true);
-    setError(null);
+  const loadData = useCallback(async (sym: string, intv: string, silent: boolean = false) => {
+    if (silent) {
+      setIsRefreshing(true);
+    } else {
+      setIsLoading(true);
+      setError(null);
+    }
     try {
       const res = await fetchChartData(sym, intv, 150);
       setData(res);
+      const lastBar = res.bars[res.bars.length - 1];
+      if (lastBar) {
+        setLivePrice(lastBar.close);
+        setLiveUpdatedAt(
+          new Date().toLocaleTimeString("es-CO", { timeZone: "America/Bogota" })
+        );
+      }
     } catch (err: any) {
-      setError(err?.message || "Error al cargar datos del gráfico.");
+      if (!silent) {
+        setError(err?.message || "Error al cargar datos del gráfico.");
+      }
     } finally {
-      setIsLoading(false);
+      if (silent) {
+        setIsRefreshing(false);
+      } else {
+        setIsLoading(false);
+      }
     }
-  };
+  }, []);
 
   useEffect(() => {
-    loadData(symbol, interval);
+    setLivePrice(null);
+    loadData(symbol, interval, false);
+
+    // Auto-refresh silencioso para mantener indicadores y velas actualizados
+    const pollMs = symbol.endsWith("USDT") ? 30000 : 60000;
+    const pollTimer = window.setInterval(() => {
+      loadData(symbol, interval, true);
+    }, pollMs);
+
+    return () => window.clearInterval(pollTimer);
+  }, [symbol, interval, loadData]);
+
+  // Stream en vivo por WebSocket de Binance para Criptomonedas 24/7
+  useEffect(() => {
+    setWsConnected(false);
+    if (!symbol.endsWith("USDT")) return;
+
+    const wsUrl = `wss://stream.binance.com:9443/ws/${symbol.toLowerCase()}@kline_${interval}`;
+    let ws: WebSocket | null = null;
+    let closedByCleanup = false;
+
+    try {
+      ws = new WebSocket(wsUrl);
+      ws.onopen = () => {
+        if (!closedByCleanup) setWsConnected(true);
+      };
+      ws.onmessage = (event) => {
+        if (closedByCleanup) return;
+        try {
+          const payload = JSON.parse(event.data);
+          const k = payload?.k;
+          if (!k) return;
+
+          const barTime = Math.floor(Number(k.t) / 1000);
+          const open = parseFloat(k.o);
+          const high = parseFloat(k.h);
+          const low = parseFloat(k.l);
+          const close = parseFloat(k.c);
+          const volume = parseFloat(k.v);
+
+          if (!Number.isFinite(barTime) || !Number.isFinite(close)) return;
+
+          setLivePrice(close);
+          setLiveUpdatedAt(
+            new Date().toLocaleTimeString("es-CO", { timeZone: "America/Bogota" })
+          );
+
+          if (candleSeriesRef.current && barTime >= lastBarTimeRef.current) {
+            lastBarTimeRef.current = barTime;
+            candleSeriesRef.current.update({
+              time: barTime as Time,
+              open,
+              high,
+              low,
+              close,
+            });
+            volumeSeriesRef.current?.update({
+              time: barTime as Time,
+              value: volume,
+              color: close >= open ? "#00E67622" : "#FF525222",
+            });
+          }
+        } catch {
+          // Ignorar paquetes malformados
+        }
+      };
+      ws.onerror = () => {
+        if (!closedByCleanup) setWsConnected(false);
+      };
+      ws.onclose = () => {
+        if (!closedByCleanup) setWsConnected(false);
+      };
+    } catch {
+      setWsConnected(false);
+    }
+
+    return () => {
+      closedByCleanup = true;
+      setWsConnected(false);
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+        ws.close();
+      }
+    };
   }, [symbol, interval]);
 
   // Render Lightweight Charts Main Canvas
@@ -113,6 +255,14 @@ export function TradingChart() {
         timeVisible: true,
         secondsVisible: false,
       },
+      localization: {
+        timeFormatter: (time: Time) => {
+          if (typeof time === "number") {
+            return formatBogotaTime(time);
+          }
+          return String(time);
+        },
+      },
       width: chartContainerRef.current.clientWidth,
       height: 480,
     });
@@ -126,6 +276,7 @@ export function TradingChart() {
       wickUpColor: "#00E676",
       wickDownColor: "#FF5252",
     });
+    candleSeriesRef.current = candleSeries;
 
     const formattedCandles: CandlestickData<Time>[] = data.bars.map((b) => {
       const timeVal = (new Date(b.timestamp).getTime() / 1000) as Time;
@@ -141,12 +292,16 @@ export function TradingChart() {
     // Sort by timestamp
     formattedCandles.sort((a, b) => (Number(a.time) - Number(b.time)));
     candleSeries.setData(formattedCandles);
+    lastBarTimeRef.current = formattedCandles.length > 0
+      ? Number(formattedCandles[formattedCandles.length - 1].time)
+      : 0;
 
     // 2. Volume Series (Overlay at bottom)
     const volumeSeries = chart.addHistogramSeries({
       priceFormat: { type: "volume" },
       priceScaleId: "", // overlay scale
     });
+    volumeSeriesRef.current = volumeSeries;
     volumeSeries.priceScale().applyOptions({
       scaleMargins: { top: 0.82, bottom: 0 },
     });
@@ -284,6 +439,8 @@ export function TradingChart() {
 
     return () => {
       window.removeEventListener("resize", handleResize);
+      candleSeriesRef.current = null;
+      volumeSeriesRef.current = null;
       chart.remove();
     };
   }, [data, showEMA20, showEMA50, showEMA200, showVWAP, showBollinger, showFibonacci]);
@@ -412,6 +569,98 @@ export function TradingChart() {
           ))}
         </div>
       </div>
+
+      {/* Live Price & Market Status Strip */}
+      {(() => {
+        const isCrypto = symbol.endsWith("USDT");
+        const isBvc = symbol === "ECOPETROL" || symbol === "PFBCOLO";
+        const usOpen = isUsEquityMarketOpen();
+        const lastBar = data?.bars[data.bars.length - 1];
+        const displayPrice = livePrice ?? lastBar?.close ?? null;
+        const firstBar = data?.bars[0];
+        const rangePct =
+          displayPrice !== null && firstBar && firstBar.open > 0
+            ? ((displayPrice - firstBar.open) / firstBar.open) * 100
+            : null;
+
+        return (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface-card/70 px-3.5 py-2 text-xs font-mono">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-2">
+                <span className="font-bold text-white text-sm">{symbol}</span>
+                {displayPrice !== null && (
+                  <span className="text-quant-cyan font-bold text-sm">
+                    {isBvc
+                      ? `$${displayPrice.toLocaleString("es-CO", { maximumFractionDigits: 2 })} COP`
+                      : `$${displayPrice.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD`}
+                  </span>
+                )}
+                {rangePct !== null && (
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                      rangePct >= 0
+                        ? "bg-quant-green/15 text-quant-green"
+                        : "bg-quant-red/15 text-quant-red"
+                    }`}
+                  >
+                    {rangePct >= 0 ? "+" : ""}
+                    {rangePct.toFixed(2)}%
+                  </span>
+                )}
+              </div>
+
+              {isCrypto ? (
+                wsConnected ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-quant-green/40 bg-quant-green/10 px-2.5 py-0.5 text-[10px] font-bold text-quant-green">
+                    <span className="h-2 w-2 rounded-full bg-quant-green animate-pulse" />
+                    EN VIVO · BINANCE WS (24/7)
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-quant-amber/40 bg-quant-amber/10 px-2.5 py-0.5 text-[10px] font-bold text-quant-amber">
+                    <span className="h-2 w-2 rounded-full bg-quant-amber animate-pulse" />
+                    ACTUALIZACIÓN AUTOMÁTICA (30s)
+                  </span>
+                )
+              ) : isBvc ? (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-quant-amber/40 bg-quant-amber/10 px-2.5 py-0.5 text-[10px] font-bold text-quant-amber">
+                  BVC LOCAL (COP) · HISTÓRICO
+                </span>
+              ) : usOpen ? (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-quant-green/40 bg-quant-green/10 px-2.5 py-0.5 text-[10px] font-bold text-quant-green">
+                  <span className="h-2 w-2 rounded-full bg-quant-green animate-pulse" />
+                  MERCADO NYSE/NASDAQ ABIERTO (DELAY ~15M)
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-700 bg-zinc-800/70 px-2.5 py-0.5 text-[10px] font-semibold text-zinc-300">
+                  MERCADO US CERRADO (ABRE LUN-VIE 9:30 AM BOGOTÁ) · ÚLTIMO CIERRE
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-3 text-[11px] text-gray-400">
+              {lastBar && (
+                <span>
+                  Última vela:{" "}
+                  <span className="text-gray-200">{formatBogotaTime(lastBar.timestamp)}</span>
+                </span>
+              )}
+              {liveUpdatedAt && (
+                <span className="hidden sm:inline text-gray-500">
+                  Sync: {liveUpdatedAt}
+                </span>
+              )}
+              <button
+                onClick={() => loadData(symbol, interval, true)}
+                disabled={isRefreshing}
+                className="inline-flex items-center gap-1 rounded border border-border bg-surface px-2 py-1 text-[10px] text-gray-300 hover:border-quant-cyan/60 hover:text-white transition-all"
+              >
+                <RefreshCw className={`h-3 w-3 ${isRefreshing ? "animate-spin text-quant-cyan" : ""}`} />
+                <span>Actualizar</span>
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Overlay Indicators Toggle Pills */}
       <div className="flex flex-wrap items-center justify-between gap-3 text-xs font-mono">
@@ -563,7 +812,9 @@ export function TradingChart() {
         <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2 text-[11px] font-mono border-t border-border pt-3">
           <div className="rounded border border-border bg-surface-card p-2">
             <div className="text-gray-500">ÚLTIMO PRECIO:</div>
-            <div className="text-white font-bold">{data.bars[data.bars.length - 1]?.close.toFixed(2)}</div>
+            <div className="text-white font-bold">
+              {(livePrice ?? data.bars[data.bars.length - 1]?.close)?.toFixed(2)}
+            </div>
           </div>
           <div className="rounded border border-border bg-surface-card p-2">
             <div className="text-gray-500">EMA 20:</div>
