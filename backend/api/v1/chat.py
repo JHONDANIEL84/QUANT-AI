@@ -7,6 +7,7 @@ Endpoints:
 
 from __future__ import annotations
 
+import logging
 from typing import List, Optional, Dict, Any
 from datetime import datetime
 from fastapi import APIRouter, HTTPException, Query
@@ -15,6 +16,8 @@ from pydantic import BaseModel, Field
 from data_providers.manager import market_data_manager
 from ai_engine.context.builder import build_chart_quantitative_context
 from ai_engine.chat.service import chat_service
+
+logger = logging.getLogger("quant_ai.api.chat")
 
 router = APIRouter(prefix="/chat", tags=["AI Contextual Chat"])
 
@@ -73,26 +76,33 @@ async def post_chat_message(req: ChatRequest) -> ChatResponse:
         bars = []
 
     # 2. Construir snapshot contextual cuantitativo
-    context_data = build_chart_quantitative_context(
-        symbol=req.symbol,
-        interval=req.interval,
-        bars=bars or [],
-        market=req.market,
-    )
+    try:
+        context_data = build_chart_quantitative_context(
+            symbol=req.symbol,
+            interval=req.interval,
+            bars=bars or [],
+            market=req.market,
+        )
 
-    # 3. Formatear historial
-    formatted_history = (
-        [{"role": m.role, "content": m.content} for m in req.history]
-        if req.history
-        else []
-    )
+        # 3. Formatear historial
+        formatted_history = (
+            [{"role": m.role, "content": m.content} for m in req.history]
+            if req.history
+            else []
+        )
 
-    # 4. Generar respuesta
-    result = chat_service.generate_response(
-        user_message=req.message,
-        context_data=context_data,
-        history=formatted_history,
-    )
+        # 4. Generar respuesta
+        result = chat_service.generate_response(
+            user_message=req.message,
+            context_data=context_data,
+            history=formatted_history,
+        )
+    except Exception as exc:
+        logger.exception("Error procesando mensaje de chat para %s (%s)", req.symbol, req.interval)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Error interno generando análisis contextual: {exc}",
+        )
 
     return ChatResponse(
         response=result["response"],

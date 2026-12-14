@@ -76,6 +76,64 @@ class TestContextBuilder:
         assert "error" in ctx
         assert "Sin datos" in ctx["prompt_text"]
 
+    def test_build_context_with_structure_break_and_liquidity_sweep(self):
+        """Regression test: context builder handles StructureBreak and LiquiditySweepEvent fields cleanly."""
+        from unittest.mock import patch
+        from quantitative_engine.smc.models import SMCAnalysis, StructureBreak, SMCZoneType, SMCDirection
+        from quantitative_engine.liquidity.models import LiquidityAnalysis, LiquiditySweepEvent, LiquidityType, SessionLevels
+
+        bars = _make_bars(50)
+        brk = StructureBreak(
+            break_type=SMCZoneType.BOS,
+            direction=SMCDirection.BULLISH,
+            broken_pivot_price=150.0,
+            breaking_bar_index=45,
+            breaking_bar_timestamp=bars[45].timestamp,
+            breaking_price=155.0,
+            invalidation_level=142.0,
+            rule_applied="BOS test",
+        )
+        smc_res = SMCAnalysis(
+            symbol="NVDA",
+            interval="1w",
+            bars_analyzed=50,
+            structure_breaks=[brk],
+            order_blocks=[],
+            fair_value_gaps=[],
+            observation="obs",
+            hypothesis="hyp",
+        )
+        sweep = LiquiditySweepEvent(
+            pool_type=LiquidityType.SSL,
+            price_level=140.0,
+            sweep_bar_index=49,
+            sweep_timestamp=bars[49].timestamp,
+            penetration_price=138.5,
+            rejection_close=143.0,
+            penetration_pct=1.07,
+            invalidation_level=138.5,
+            rule_applied="Sweep test",
+        )
+        liq_res = LiquidityAnalysis(
+            symbol="NVDA",
+            interval="1w",
+            bars_analyzed=50,
+            pools=[],
+            sweeps=[sweep],
+            session_levels=SessionLevels(),
+            observation="obs",
+            hypothesis="hyp",
+        )
+
+        with patch("ai_engine.context.builder.run_smc_analysis", return_value=smc_res), \
+             patch("ai_engine.context.builder.run_liquidity_analysis", return_value=liq_res):
+            ctx = build_chart_quantitative_context("NVDA", "1w", bars, market="stock")
+
+        assert "150.00" in ctx["prompt_text"]
+        assert "140.00" in ctx["prompt_text"]
+        assert "Última Ruptura Estructural" in ctx["prompt_text"]
+        assert "Último barrido" in ctx["prompt_text"]
+
 
 class TestPrompts:
 

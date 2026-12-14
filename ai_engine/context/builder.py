@@ -118,7 +118,7 @@ def build_chart_quantitative_context(
         last_break = smc.structure_breaks[-1]
         lines.append(
             f"- **Última Ruptura Estructural**: {last_break.break_type.value} {last_break.direction.value} "
-            f"en {last_break.broken_level:,.2f}"
+            f"en {last_break.broken_pivot_price:,.2f}"
         )
 
     lines.extend([
@@ -130,8 +130,8 @@ def build_chart_quantitative_context(
     if liq.sweeps:
         last_sw = liq.sweeps[-1]
         lines.append(
-            f"  * Último barrido: {last_sw.pool_type.value} en {last_sw.sweep_price:,.2f} "
-            f"con rechazo en {last_sw.rejection_close:,.2f}"
+            f"  * Último barrido: {last_sw.pool_type.value} en {last_sw.price_level:,.2f} "
+            f"(mecha hasta {last_sw.penetration_price:,.2f}) con rechazo en {last_sw.rejection_close:,.2f}"
         )
 
     if opportunity:

@@ -124,8 +124,8 @@ class LiveCopilotOrchestrator:
                         severity=AlertSeverity.WARNING,
                         symbol=symbol,
                         interval=interval,
-                        message=f"BARRIDO DE LIQUIDEZ RECIENTE: {last_sw.pool_type.value} en {last_sw.sweep_price:,.2f} con rechazo confirmado.",
-                        price_level=last_sw.sweep_price,
+                        message=f"BARRIDO DE LIQUIDEZ RECIENTE: {last_sw.pool_type.value} en {last_sw.price_level:,.2f} con rechazo confirmado.",
+                        price_level=last_sw.price_level,
                     )
                 )
 

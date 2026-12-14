@@ -209,3 +209,41 @@ class TestStrategies:
         bars = [_bar(100, 105, 95, 102, i) for i in range(10)]
         sig = strat.generate_signal(9, bars)
         assert sig is None
+
+    def test_smc_liquidity_with_sweep_event_executes_cleanly(self):
+        """Regression test: SMCLiquidityStrategy must handle LiquiditySweepEvent fields cleanly."""
+        from unittest.mock import patch
+        from quantitative_engine.liquidity.models import LiquidityAnalysis, LiquiditySweepEvent, LiquidityType, SessionLevels
+
+        bars = _trend_bars(35, step=1.5)
+        sweep = LiquiditySweepEvent(
+            pool_type=LiquidityType.SSL,
+            price_level=140.0,
+            sweep_bar_index=len(bars) - 1,
+            sweep_timestamp=bars[-1].timestamp,
+            penetration_price=138.0,
+            rejection_close=145.0,
+            penetration_pct=1.43,
+            invalidation_level=138.0,
+            rule_applied="SSL sweep test",
+        )
+        mock_liq = LiquidityAnalysis(
+            symbol="BTCUSDT",
+            interval="4h",
+            bars_analyzed=len(bars),
+            pools=[],
+            sweeps=[sweep],
+            session_levels=SessionLevels(),
+            observation="obs",
+            hypothesis="hyp",
+        )
+
+        strat = SMCLiquidityStrategy()
+        with patch("quantitative_engine.backtesting.strategies.smc_liquidity.run_liquidity_analysis", return_value=mock_liq):
+            sig = strat.generate_signal(len(bars) - 1, bars)
+
+        assert sig is not None
+        assert sig.signal_type.value == "buy"
+        assert sig.stop_loss <= 138.0
+        assert sig.metadata["sweep_price"] == 140.0
+        assert sig.metadata["invalidation_level"] == 138.0

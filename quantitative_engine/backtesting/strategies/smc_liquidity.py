@@ -74,8 +74,8 @@ class SMCLiquidityStrategy(BaseStrategy):
         # Barrido de Sell-Side Liquidity (SSL / EQL / PDL) -> Posible BUY
         bullish_pools = (LiquidityType.SSL, LiquidityType.EQL, LiquidityType.PDL, LiquidityType.PWL)
         if last_sweep.pool_type in bullish_pools and struct.trend != TrendDirection.DOWNTREND:
-            # Stop loss justo por debajo del mínimo del barrido
-            stop_loss = min(last_sweep.sweep_price, struct.last_swing_low or last_sweep.sweep_price)
+            # Stop loss justo por debajo del mínimo del barrido (invalidation_level)
+            stop_loss = min(last_sweep.invalidation_level, struct.last_swing_low or last_sweep.invalidation_level)
             if stop_loss < c_price:
                 risk = c_price - stop_loss
                 take_profit = c_price + (risk * self.rr_multiplier)
@@ -87,17 +87,21 @@ class SMCLiquidityStrategy(BaseStrategy):
                     stop_loss=round(stop_loss, 4),
                     take_profit=round(take_profit, 4),
                     rationale=(
-                        f"Barrido de liquidez institucional ({last_sweep.pool_type.value}) en {last_sweep.sweep_price:.2f} "
+                        f"Barrido de liquidez institucional ({last_sweep.pool_type.value}) en {last_sweep.price_level:.2f} "
                         f"con rechazo confirmado en cierre ({last_sweep.rejection_close:.2f})."
                     ),
-                    metadata={"sweep_pool": last_sweep.pool_type.value, "sweep_price": last_sweep.sweep_price},
+                    metadata={
+                        "sweep_pool": last_sweep.pool_type.value,
+                        "sweep_price": last_sweep.price_level,
+                        "invalidation_level": last_sweep.invalidation_level,
+                    },
                 )
 
         # Barrido de Buy-Side Liquidity (BSL / EQH / PDH) -> Posible SELL
         bearish_pools = (LiquidityType.BSL, LiquidityType.EQH, LiquidityType.PDH, LiquidityType.PWH)
         if last_sweep.pool_type in bearish_pools and struct.trend != TrendDirection.UPTREND:
-            # Stop loss justo por encima del máximo del barrido
-            stop_loss = max(last_sweep.sweep_price, struct.last_swing_high or last_sweep.sweep_price)
+            # Stop loss justo por encima del máximo del barrido (invalidation_level)
+            stop_loss = max(last_sweep.invalidation_level, struct.last_swing_high or last_sweep.invalidation_level)
             if stop_loss > c_price:
                 risk = stop_loss - c_price
                 take_profit = c_price - (risk * self.rr_multiplier)
@@ -109,10 +113,14 @@ class SMCLiquidityStrategy(BaseStrategy):
                     stop_loss=round(stop_loss, 4),
                     take_profit=round(take_profit, 4),
                     rationale=(
-                        f"Barrido de liquidez institucional ({last_sweep.pool_type.value}) en {last_sweep.sweep_price:.2f} "
+                        f"Barrido de liquidez institucional ({last_sweep.pool_type.value}) en {last_sweep.price_level:.2f} "
                         f"con rechazo confirmado en cierre ({last_sweep.rejection_close:.2f})."
                     ),
-                    metadata={"sweep_pool": last_sweep.pool_type.value, "sweep_price": last_sweep.sweep_price},
+                    metadata={
+                        "sweep_pool": last_sweep.pool_type.value,
+                        "sweep_price": last_sweep.price_level,
+                        "invalidation_level": last_sweep.invalidation_level,
+                    },
                 )
 
         return None
